@@ -1,4 +1,4 @@
-/* player.js — dual-deck Web Audio engine: crossfade, 10-band EQ, normalization, analyser */
+/* player.js — dual-deck Web Audio engine: crossfade, EQ, music mods, normalisation, analyser */
 
 export const EQ_FREQS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 export const EQ_PRESETS = {
@@ -16,6 +16,30 @@ export const EQ_PRESETS = {
   Loudness:    [7, 5, 2, 0, -1, 0, 1, 3, 5, 7],
 };
 
+/* Built-in music mods. pitchFollow = true makes pitch rise/fall with speed
+   (Nightcore / Slowed). false keeps pitch while only speed changes (Sped Up). */
+export const MOD_PRESETS = {
+  flat:        { name: 'None', speed: 1,   pitchFollow: false, lowpass: 22000, drive: 0, crackle: 0 },
+  nightcore:   { name: 'Nightcore', speed: 1.4, pitchFollow: true,  lowpass: 22000, drive: 0, crackle: 0 },
+  daycore:     { name: 'Daycore', speed: 0.85, pitchFollow: true,  lowpass: 4000, drive: 0, crackle: 0.12 },
+  slowed:      { name: 'Slowed', speed: 0.75, pitchFollow: true,  lowpass: 22000, drive: 0, crackle: 0 },
+  'sped-up':   { name: 'Sped Up', speed: 1.25, pitchFollow: false, lowpass: 22000, drive: 0, crackle: 0 },
+  lofi:        { name: 'Lo-fi', speed: 1, pitchFollow: false, lowpass: 1500, drive: 0.5, crackle: 0.35 },
+};
+
+function identityCurve() { const c = new Float32Array(2); c[0] = -1; c[1] = 1; return c; }
+
+/* Soft-clip waveshaper curve for lo-fi drive (amount 0..1). */
+function driveCurve(amount) {
+  const n = 257; const curve = new Float32Array(n); const k = Math.max(0, amount) * 12;
+  const deg = Math.PI / 180;
+  for (let i = 0; i < n; i++) {
+    const x = (i / (n - 1)) * 2 - 1;
+    curve[i] = k ? ((3 + k) * x * 0.5) / (1 + k * Math.abs(x)) : x;
+  }
+  return curve;
+}
+
 export class Engine {
   constructor() {
     this.ctx = null;
@@ -26,12 +50,22 @@ export class Engine {
     this.preamp = null;
     this.eq = [];
     this.analyser = null;
+    /* mod FX */
+    this.modFilter = null;
+    this.modShaper = null;
+    this.crackleGain = null;
+    this.crackleMaster = null;
+    this.crackleSrc = null;
+    this.crackleBuf = null;
+    /* playback */
     this.volume = 1;
+    this.baseSpeed = 1;
     this.normGain = 1;
     this.handlers = {};
     this.fadeTimer = null;
     this._eq = null;
     this._preamp = 0;
+    this.mod = { key: 'flat', ...MOD_PRESETS.flat };
     this._buildDecks();
   }
 
@@ -72,6 +106,25 @@ export class Engine {
         b.type = 'peaking'; b.frequency.value = f; b.Q.value = 1.1; b.gain.value = 0;
         return b;
       });
+      /* ---- mod FX chain (inserted between EQ and compressor) ---- */
+      this.modFilter = ctx.createBiquadFilter();
+      this.modFilter.type = 'lowpass';
+      this.modFilter.frequency.value = 22000;
+      this.modFilter.Q = 1;
+      this.modShaper = ctx.createWaveShaper();
+      this.modShaper.curve = identityCurve();
+      this.crackleGain = ctx.createGain();
+      this.crackleGain.gain.value = 0;
+      this.crackleMaster = ctx.createGain();
+      this.crackleMaster.gain.value = 0;
+      /* looping noise buffer for lo-fi crackle */
+      const sr = ctx.sampleRate;
+      const noise = ctx.createBuffer(2, sr * 2, sr);
+      for (let ch = 0; ch < 2; ch++) {
+        const d = noise.getChannelData(ch);
+        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      }
+      this.crackleBuf = noise;
       const comp = ctx.createDynamicsCompressor();
       comp.threshold.value = -3; comp.knee.value = 6; comp.ratio.value = 8;
       comp.attack.value = 0.003; comp.release.value = 0.25;
@@ -80,10 +133,14 @@ export class Engine {
       this.analyser.smoothingTimeConstant = 0.82;
       let node = this.preamp;
       for (const b of this.eq) { node.connect(b); node = b; }
-      node.connect(comp);
+      node.connect(this.modFilter);
+      this.modFilter.connect(this.modShaper);
+      this.modShaper.connect(comp);
       comp.connect(this.master);
       this.master.connect(this.analyser);
       this.analyser.connect(ctx.destination);
+      this.crackleGain.connect(this.crackleMaster);
+      this.crackleMaster.connect(this.master);
       for (const d of this.decks) {
         d.src = ctx.createMediaElementSource(d.audio);
         d.gain = ctx.createGain();
@@ -95,11 +152,16 @@ export class Engine {
       this.preamp.gain.value = Math.pow(10, (this._preamp || 0) / 20);
       this.master.gain.value = this.volume;
       for (const d of this.decks) this._applyGain(d);
+      this._applyMod(); // flat bypass
     } catch (e) {
       console.warn('WebAudio unavailable, falling back', e);
       this.noWebAudio = true;
       this.ctx = null;
     }
+  }
+
+  setCrackleMaster(g) {
+    if (this.crackleMaster) this.crackleMaster.gain.value = Math.max(0, Math.min(1, g || 0));
   }
 
   async resume() {
@@ -165,8 +227,6 @@ export class Engine {
   /* --- crossfade between decks --- */
   fade(fromIdx, fromTo, toIdx, toTo, ms) {
     const d1 = this.decks[fromIdx], d2 = this.decks[toIdx];
-    // Preferred path: schedule on the audio thread so it keeps working
-    // with the screen off (rAF is frozen in the background).
     if (this.ctx && d1.gain && d2.gain && d1.gain.gain.linearRampToValueAtTime) {
       const now = this.ctx.currentTime;
       const dur = Math.max(0.02, ms / 1000);
@@ -187,7 +247,7 @@ export class Engine {
       const f0 = d1.fade, t0v = d2.fade;
       const step = now => {
         const k = Math.min(1, (now - t0) / Math.max(1, ms));
-        const e = k * k * (3 - 2 * k); // smoothstep
+        const e = k * k * (3 - 2 * k);
         this.setDeckFade(fromIdx, f0 + (fromTo - f0) * e);
         this.setDeckFade(toIdx, t0v + (toTo - t0v) * e);
         if (k < 1) requestAnimationFrame(step); else resolve();
@@ -196,10 +256,47 @@ export class Engine {
     });
   }
 
-  setSpeed(r) {
+  /* --- music mods --- */
+  _applyMod() {
+    const m = this.mod;
+    /* rate: user base speed × mod speed. pitchFollow=true -> pitch moves with rate. */
+    const rate = Math.max(0.25, Math.min(4, this.baseSpeed * m.speed));
     for (const d of this.decks) {
-      try { d.audio.playbackRate = r; d.audio.preservesPitch = true; d.audio.mozPreservesPitch = true; d.audio.webkitPreservesPitch = true; } catch { /* ignore */ }
+      try {
+        d.audio.playbackRate = rate;
+        d.audio.preservesPitch = !m.pitchFollow;
+        d.audio.webkitPreservesPitch = !m.pitchFollow;
+        d.audio.mozPreservesPitch = !m.pitchFollow;
+      } catch { /* ignore */ }
     }
+    if (!this.ctx) return;
+    this.modFilter.frequency.value = m.lowpass;
+    this.modShaper.curve = m.drive > 0 ? driveCurve(m.drive) : identityCurve();
+    this.crackleGain.gain.value = m.crackle;
+    if (m.crackle > 0 && !this.crackleSrc && this.crackleBuf) {
+      this.crackleSrc = this.ctx.createBufferSource();
+      this.crackleSrc.buffer = this.crackleBuf;
+      this.crackleSrc.loop = true;
+      this.crackleSrc.connect(this.crackleGain);
+      try { this.crackleSrc.start(0); } catch { /* ctx may be suspended */ }
+    }
+  }
+
+  setSpeed(r) {
+    this.baseSpeed = Math.max(0.25, Math.min(4, r));
+    this._applyMod();
+  }
+
+  /* key: preset name string, or a full mod object for custom mods */
+  setMod(keyOrObj) {
+    if (typeof keyOrObj === 'string') {
+      const preset = MOD_PRESETS[keyOrObj];
+      if (!preset) return;
+      this.mod = { key: keyOrObj, ...preset };
+    } else {
+      this.mod = { key: 'custom', ...keyOrObj };
+    }
+    this._applyMod();
   }
 
   setEq(gains) {

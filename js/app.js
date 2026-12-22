@@ -2,7 +2,7 @@
 
 import * as DB from './db.js';
 import { readTags, readDuration } from './tags.js';
-import { Engine, EQ_FREQS, EQ_PRESETS } from './player.js';
+import { Engine, EQ_FREQS, EQ_PRESETS, MOD_PRESETS } from './player.js';
 import { parseLRC, fetchLyrics } from './lrc.js';
 import * as U from './util.js';
 import * as R from './render.js';
@@ -22,6 +22,7 @@ const DEFAULT_SETTINGS = {
   accent: '#f7941d', crossfade: 0, normalize: true,
   eqOn: false, eqName: 'Flat', eq: EQ_PRESETS.Flat.slice(), preamp: 0,
   speed: 1, showViz: true, autoLyrics: true,
+  mods: { active: 'flat', alwaysOn: false, custom: [] },
   canvas: 'ember', shape: 'soft', density: 'cozy', glow: true, motion: true, nickname: '',
   homeOrder: HOME_IDS.slice(), homeHidden: [],
   tabOrder: TAB_IDS.slice(), tabHidden: [], startTab: 'home',
@@ -408,6 +409,14 @@ async function updateNowUI() {
   $('#np-title').textContent = t.title;
   $('#np-artist').textContent = t.artist + (t.album && t.album !== 'Unknown album' ? ' · ' + t.album : '');
 
+  const npMod = $('#np-mod') || (() => { const d = document.createElement('div'); d.id = 'np-mod'; d.className = 'np-mod'; const nt = $('#np-text'); if (nt) nt.appendChild(d); return d; })();
+  const mod = S.settings.mods;
+  if (mod.active && mod.active !== 'flat') {
+    const m = typeof mod.active === 'string' ? (MOD_PRESETS[mod.active] || { name: mod.active }) : (mod.active || { name: 'Custom' });
+    npMod.textContent = `Mod: ${esc(m.name)}${mod.alwaysOn ? ' · always on' : ''}`;
+    npMod.hidden = false;
+  } else { npMod.hidden = true; }
+
   const token = ++artToken;
   const url = await coverUrl(t.id);
   if (token !== artToken) return;
@@ -567,7 +576,8 @@ async function loadAndPlay(id, { autoplay = true } = {}) {
     if (!blob) { p.loading = false; toast('Audio file is missing'); return; }
     engine.setSource(blob, engine.active);
     engine.setDeckFade(engine.active, 1);
-    engine.setSpeed(S.settings.speed);
+    engine.baseSpeed = S.settings.speed;
+    engine.setMod(S.settings.mods.alwaysOn ? S.settings.mods.active : 'flat');
     applyNorm(t);
     p.loading = false;
     updateNowUI();
@@ -615,7 +625,8 @@ async function startCrossfade() {
     if (!blob) { p.xfading = false; return; }
     engine.setSource(blob, other);
     engine.setDeckFade(other, 0);
-    engine.setSpeed(S.settings.speed);
+    engine.baseSpeed = S.settings.speed;
+    engine.setMod(S.settings.mods.alwaysOn ? S.settings.mods.active : 'flat');
     await engine.play(other);
     await engine.fade(cur, 0, other, 1, Math.max(200, cf * 1000));
     engine.pause(cur);
@@ -1232,7 +1243,7 @@ function toggleCustomHidden(key, id) {
   if (S.view === 'home') renderView();
 }
 function resetCustomization() {
-  const keep = ['crossfade', 'normalize', 'eqOn', 'eqName', 'eq', 'preamp', 'speed', 'showViz', 'autoLyrics'];
+  const keep = ['crossfade', 'normalize', 'eqOn', 'eqName', 'eq', 'preamp', 'speed', 'showViz', 'autoLyrics', 'mods'];
   for (const k of Object.keys(DEFAULT_SETTINGS)) {
     if (keep.includes(k)) continue;
     S.settings[k] = Array.isArray(DEFAULT_SETTINGS[k]) ? DEFAULT_SETTINGS[k].slice() : DEFAULT_SETTINGS[k];
@@ -1412,6 +1423,41 @@ function openSleep() {
     <button class="menu-item danger" data-action="sleep-off">${IC.check}<span>Turn off timer</span></button>`);
 }
 
+/* ---------- music mods ---------- */
+function openMods() {
+  const s = S.settings.mods;
+  const active = s.active;
+  const presets = Object.entries(MOD_PRESETS).map(([k, m]) =>
+    `<button class="chip${k === active ? ' active' : ''}" data-action="mod-preset" data-key="${esc(k)}">${esc(m.name)}${k === active ? ' ✓' : ''}</button>`
+  ).join('');
+  const d = S.ui.modDraft || { name: '', speed: 1, pitchFollow: false, lowpass: 22000, drive: 0, crackle: 0 };
+  const lpPct = ((Math.max(400, d.lowpass) - 400) / 21600) * 100;
+  const customList = (s.custom || []).map(c => `
+    <div class="mod-custom-row" style="display:flex;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line)">
+      <span style="flex:1;min-width:0">${esc(c.name || 'Custom')} <span style="font-size:11px;color:var(--text-3)">×${c.speed} ${c.pitchFollow ? '· pitch follows' : '· pitch lock'}</span></span>
+      <button class="chip sm" data-action="mod-apply-custom" data-id="${esc(c.id)}">${IC.play}</button>
+      <button class="menu-item danger sm" data-action="mod-delete-custom" data-id="${esc(c.id)}" style="padding:6px 8px">${IC.trash}</button>
+    </div>`).join('');
+  openSheet('Mods', `
+    <div class="setting"><div class="lbl"><b>Always on</b><span>Applies to every track, even after reloading the app.</span></div>
+      <label class="switch"><input type="checkbox" data-mod-field="alwaysOn" ${s.alwaysOn ? 'checked' : ''}><i></i></label></div>
+    <div class="set-group"><div class="set-title">Presets</div><div class="panel"><div class="presets">${presets}</div>
+      <p style="font-size:11px;color:var(--text-3);margin-top:8px">Nightcore &amp; Slowed shift pitch with speed. Sped Up keeps pitch. Lo-fi adds muffle, drive &amp; crackle.</p></div></div>
+    <div class="set-group"><div class="set-title">Build your own mod</div><div class="panel">
+      <div class="setting"><div class="lbl"><b>Name</b></div><input id="mod-name" type="text" placeholder="e.g. My Nightcore" value="${esc(d.name || '')}"></div>
+      <div class="setting"><div class="lbl"><b>Speed</b><span id="mod-speed-val">${d.speed}×</span></div><input type="range" min="25" max="400" step="25" value="${d.speed * 100}" data-mod-field="speed" style="width:120px;--p:${((d.speed * 100 - 25) / 375) * 100}%"></div>
+      <div class="setting"><div class="lbl"><b>Pitch follows speed</b><span>Off keeps pitch when speeding up.</span></div>
+        <label class="switch"><input type="checkbox" data-mod-field="pitchFollow" ${d.pitchFollow ? 'checked' : ''}><i></i></label></div>
+      <div class="setting"><div class="lbl"><b>Muffle (low-pass)</b><span id="mod-lp-val">${d.lowpass} Hz</span></div><input type="range" min="400" max="22000" step="100" value="${d.lowpass}" data-mod-field="lowpass" style="width:120px;--p:${lpPct}%"></div>
+      <div class="setting"><div class="lbl"><b>Drive</b><span id="mod-drive-val">${Math.round(d.drive * 100)}</span></div><input type="range" min="0" max="100" step="5" value="${Math.round(d.drive * 100)}" data-mod-field="drive" style="width:120px;--p:${d.drive * 100}%"></div>
+      <div class="setting"><div class="lbl"><b>Crackle</b><span id="mod-crackle-val">${Math.round(d.crackle * 100)}</span></div><input type="range" min="0" max="100" step="5" value="${Math.round(d.crackle * 100)}" data-mod-field="crackle" style="width:120px;--p:${d.crackle * 100}%"></div>
+      <button class="btn primary" data-action="mod-custom-save" style="margin-top:10px">${IC.plus}<span>Save mod</span></button>
+    </div></div>
+    ${customList ? `<div class="set-group"><div class="set-title">Your mods</div><div class="panel">${customList}</div></div>` : ''}
+  `);
+  S.ui.sheet = 'mods';
+}
+
 /* ---------- storage ---------- */
 async function refreshStorage() {
   const est = await DB.storageEstimate();
@@ -1499,7 +1545,8 @@ function applyCustomization() {
 function applySettings() {
   applyCustomization();
   engine.setVolume(engine.volume);
-  engine.setSpeed(S.settings.speed);
+  engine.baseSpeed = S.settings.speed;
+  engine.setMod(S.settings.mods.alwaysOn ? S.settings.mods.active : 'flat');
   engine.setEq(S.settings.eqOn ? S.settings.eq : EQ_PRESETS.Flat);
   engine.setPreamp(S.settings.preamp);
 }
@@ -1763,9 +1810,57 @@ const actions = {
     openEQ();
   },
   'open-sleep': () => openSleep(),
+  'open-mods': () => openMods(),
   'sleep-set': el => { setSleep(+el.dataset.min); closeSheet(); },
   'sleep-end': () => { sleep.endOfTrack = true; toast('Will pause at end of this track'); closeSheet(); },
   'sleep-off': () => { setSleep(0); sleep.endOfTrack = false; closeSheet(); },
+  'mod-preset': el => {
+    const k = el.dataset.key;
+    S.settings.mods.active = k;
+    saveSettings();
+    engine.setMod(k);
+    closeSheet();
+    toast(`Mod: ${MOD_PRESETS[k].name}`);
+  },
+  'mod-apply-custom': el => {
+    const c = (S.settings.mods.custom || []).find(x => x.id === el.dataset.id);
+    if (!c) return;
+    S.settings.mods.active = c;
+    saveSettings();
+    engine.setMod(c);
+    closeSheet();
+    toast(`Mod: ${esc(c.name)}`);
+  },
+  'mod-delete-custom': el => {
+    S.settings.mods.custom = (S.settings.mods.custom || []).filter(x => x.id !== el.dataset.id);
+    if (S.settings.mods.active && typeof S.settings.mods.active === 'object' && S.settings.mods.active.id === el.dataset.id) {
+      S.settings.mods.active = 'flat';
+      engine.setMod('flat');
+    }
+    saveSettings();
+    openMods();
+    toast('Mod deleted');
+  },
+  'mod-custom-save': () => {
+    const d = S.ui.modDraft || {};
+    const name = String(d.name || '').trim() || 'Custom mod';
+    const c = {
+      id: uid('mod_'), name,
+      speed: Math.max(0.25, Math.min(4, parseFloat(d.speed) || 1)),
+      pitchFollow: !!d.pitchFollow,
+      lowpass: Math.max(400, Math.min(22000, parseFloat(d.lowpass) || 22000)),
+      drive: Math.max(0, Math.min(1, parseFloat(d.drive) || 0)),
+      crackle: Math.max(0, Math.min(1, parseFloat(d.crackle) || 0)),
+    };
+    S.settings.mods.custom = (S.settings.mods.custom || []).filter(x => x.name !== name);
+    S.settings.mods.custom.push(c);
+    S.settings.mods.active = c;
+    S.ui.modDraft = null;
+    saveSettings();
+    engine.setMod(c);
+    closeSheet();
+    toast(`Saved mod “${esc(name)}”`);
+  },
   'open-settings': () => { if (openSheets.length) history.back(); later(() => showView('settings'), 120); },
   'back': () => history.back(),
   'import': () => $('#file-input').click(),
@@ -1924,6 +2019,22 @@ function bindEvents() {
       S.settings.nickname = String(t.value || '').slice(0, 20);
       return;
     }
+    if (t.id === 'mod-name') {
+      S.ui.modDraft = S.ui.modDraft || {};
+      S.ui.modDraft.name = t.value;
+      return;
+    }
+    if (t.dataset.modField != null) {
+      S.ui.modDraft = S.ui.modDraft || {};
+      const k = t.dataset.modField;
+      S.ui.modDraft[k] = k === 'pitchFollow' ? t.checked : t.value;
+      const labId = { speed: 'mod-speed-val', lowpass: 'mod-lp-val', drive: 'mod-drive-val', crackle: 'mod-crackle-val' }[k];
+      if (labId) {
+        const l = $('#' + labId);
+        if (l) l.textContent = k === 'speed' ? t.value + '×' : k === 'lowpass' ? t.value + ' Hz' : Math.round(t.value);
+      }
+      return;
+    }
     if (t.dataset.eq != null) {
       const i = +t.dataset.eq, v = +t.value;
       S.settings.eq[i] = v; S.settings.eqName = 'Custom'; S.settings.eqOn = true;
@@ -1990,6 +2101,11 @@ function bindEvents() {
       S.settings[t.dataset.cust] = t.checked;
       saveSettings();
       applyCustomization();
+      return;
+    }
+    if (t.dataset.modField != null) {
+      if (t.dataset.modField === 'alwaysOn') S.settings.mods.alwaysOn = t.checked;
+      saveSettings();
       return;
     }
     const key = t.dataset.set;
@@ -2167,12 +2283,14 @@ function bindEngine() {
   engine.on('play', i => {
     if (i !== engine.active) return;
     S.player.playing = true;
+    engine.setCrackleMaster(1);
     setPlayingUI();
   });
   engine.on('pause', i => {
     if (i !== engine.active) return;
     if (S.player.xfading) return;
     S.player.playing = false;
+    engine.setCrackleMaster(0);
     setPlayingUI();
     savePlayerState();
   });
@@ -2260,7 +2378,8 @@ async function boot() {
       if (blob) {
         engine.setSource(blob, engine.active);
         engine.setDeckFade(engine.active, 1);
-        engine.setSpeed(S.settings.speed);
+        engine.baseSpeed = S.settings.speed;
+        engine.setMod(S.settings.mods.alwaysOn ? S.settings.mods.active : 'flat');
         applyNorm(t);
         await new Promise(res => {
           const a = engine.deck().audio;
