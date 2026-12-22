@@ -15,13 +15,13 @@ const { $, $$, esc, fmt, fmtLong, uid, clamp, toast, IC, coverBox, hydrateCovers
    ============================================================ */
 const HOME_IDS = R.HOME_SECTIONS.map(x => x[0]);
 const TAB_IDS = R.TAB_IDS;
-const CANVAS_META = { ember: '#080808', midnight: '#05070f', plum: '#0b0610', forest: '#050d09', oled: '#000000' };
+const CANVAS_META = { ember: '#080808', midnight: '#05070f', plum: '#0b0610', forest: '#050d09', oled: '#000000', rainbow: '#0a0a0a' };
 let booted = false;
 
 const DEFAULT_SETTINGS = {
   accent: '#f7941d', crossfade: 0, normalize: true,
   eqOn: false, eqName: 'Flat', eq: EQ_PRESETS.Flat.slice(), preamp: 0,
-  speed: 1, showViz: true, autoLyrics: true,
+  speed: 1, rainbowSpeed: 4, showViz: true, autoLyrics: true,
   mods: { active: 'flat', alwaysOn: false, custom: [] },
   canvas: 'ember', shape: 'soft', density: 'cozy', glow: true, motion: true, nickname: '',
   homeOrder: HOME_IDS.slice(), homeHidden: [],
@@ -822,7 +822,7 @@ function renderLyricsUI() {
     return;
   }
   if (P.synced) {
-    box.innerHTML = P.synced.map((l, i) => `<div class="ll" data-i="${i}" data-t="${l.t}">${esc(l.text)}</div>`).join('')
+    box.innerHTML = P.synced.map((l, i) => `<div class="ll" data-action="lyrics-seek" data-i="${i}" data-t="${l.t}">${esc(l.text)}</div>`).join('')
       + `<div class="src">${esc(LYR.source === 'lrclib' ? 'Lyrics · LRCLIB' : LYR.source === 'manual' ? 'Lyrics · pasted' : 'Lyrics · ' + LYR.source)}</div>`;
     LYR.lines = [...box.querySelectorAll('.ll')];
     LYR.active = -1;
@@ -1243,7 +1243,7 @@ function toggleCustomHidden(key, id) {
   if (S.view === 'home') renderView();
 }
 function resetCustomization() {
-  const keep = ['crossfade', 'normalize', 'eqOn', 'eqName', 'eq', 'preamp', 'speed', 'showViz', 'autoLyrics', 'mods'];
+  const keep = ['crossfade', 'normalize', 'eqOn', 'eqName', 'eq', 'preamp', 'speed', 'rainbowSpeed', 'showViz', 'autoLyrics', 'mods'];
   for (const k of Object.keys(DEFAULT_SETTINGS)) {
     if (keep.includes(k)) continue;
     S.settings[k] = Array.isArray(DEFAULT_SETTINGS[k]) ? DEFAULT_SETTINGS[k].slice() : DEFAULT_SETTINGS[k];
@@ -1492,9 +1492,37 @@ function normalizeCustomSettings() {
   if (typeof s.nickname !== 'string') s.nickname = '';
 }
 
+let rbRAF = null, rbHue = 0;
+function rainbowTick() {
+  const s = S.settings;
+  const want = s.canvas === 'rainbow' || s.accent === 'rainbow';
+  if (!want) { if (rbRAF) { cancelAnimationFrame(rbRAF); rbRAF = null; } return; }
+  rbHue = (rbHue + (s.rainbowSpeed || 4)) % 360;
+  const root = document.documentElement;
+  if (s.accent === 'rainbow') {
+    const h = rbHue;
+    root.style.setProperty('--accent', `hsl(${h}, 90%, 56%)`);
+    root.style.setProperty('--accent-2', `color-mix(in srgb, hsl(${h}, 90%, 56%) 68%, #fff)`);
+    root.style.setProperty('--accent-ink', '#ffffff');
+  }
+  if (s.canvas === 'rainbow') {
+    root.style.setProperty('--canvas-1', `hsla(${rbHue % 360}, 70%, 55%, 0.14)`);
+    root.style.setProperty('--canvas-2', `hsla(${(rbHue + 170) % 360}, 70%, 55%, 0.08)`);
+    root.style.setProperty('--bg-1', `hsl(${rbHue}, 10%, 9%)`);
+  }
+  rbRAF = requestAnimationFrame(rainbowTick);
+}
+function startRainbow() { rainbowTick(); }
+
 function applyAccent() {
   const root = document.documentElement;
-  const accent = /^#[0-9a-f]{6}$/i.test(S.settings.accent) ? S.settings.accent : DEFAULT_SETTINGS.accent;
+  const accent = String(S.settings.accent || '');
+  if (accent === 'rainbow') {
+    root.style.setProperty('--accent-ink', '#ffffff');
+    startRainbow();
+    return;
+  }
+  if (!/^#[0-9a-f]{6}$/i.test(accent)) { S.settings.accent = DEFAULT_SETTINGS.accent; accent = DEFAULT_SETTINGS.accent; }
   const [r, g, b] = hexToRgb(accent);
   const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   root.style.setProperty('--accent', accent);
@@ -1505,8 +1533,8 @@ function applyAccent() {
 function syncAccentDots() {
   const accent = String(S.settings.accent || '').toLowerCase();
   $$('.dot[data-color]').forEach(d => d.classList.toggle('on', String(d.dataset.color || '').toLowerCase() === accent));
-  $$('.dot-custom').forEach(d => d.classList.toggle('on', !R.ACCENTS.some(c => c.toLowerCase() === accent)));
-  $$('#cz-accent').forEach(i => { if (String(i.value).toLowerCase() !== accent) i.value = accent; });
+  $$('.dot-custom').forEach(d => d.classList.toggle('on', accent !== 'rainbow' && !R.ACCENTS.some(c => c.toLowerCase() === accent)));
+  if (accent !== 'rainbow') $$('#cz-accent').forEach(i => { if (String(i.value).toLowerCase() !== accent) i.value = accent; });
 }
 
 function renderTabbar() {
@@ -1536,6 +1564,7 @@ function applyCustomization() {
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', CANVAS_META[s.canvas] || '#080808');
   renderTabbar();
+  startRainbow();
   if (booted && TAB_IDS.includes(S.view) && s.tabHidden.includes(S.view)) {
     const next = s.tabOrder.find(t => !s.tabHidden.includes(t)) || 'home';
     showView(next, true);
@@ -1905,6 +1934,15 @@ const actions = {
   'toggle-shuffle': () => toggleShuffle(),
   'cycle-repeat': () => cycleRepeat(),
   'toggle-lyrics': () => toggleLyrics(),
+  'lyrics-seek': el => {
+    const t = +el.dataset.t;
+    if (!isFinite(t) || t < 0) return;
+    const a = engine.deck().audio;
+    a.currentTime = t;
+    updateProgressUI(a);
+    updateLyricsTick(t, true);
+    toast(`Seeked to ${fmt(t)}`);
+  },
   'lyrics-retry': () => lyricsRetry(),
   'lyrics-paste': () => lyricsPaste(),
   'open-menu': () => { if (S.player.currentId) openTrackMenu(S.player.currentId); },
@@ -2068,6 +2106,13 @@ function bindEvents() {
       t.style.setProperty('--p', (v / 12 * 100) + '%');
       const lab = $('#xfade-lbl'); if (lab) lab.textContent = v ? v + ' seconds' : 'Off';
       saveSettings();
+    }
+    if (t.dataset.set === 'rainbowSpeed') {
+      S.settings.rainbowSpeed = +t.value;
+      t.style.setProperty('--p', ((+t.value - 1) / 19 * 100) + '%');
+      saveSettings();
+      refreshCustomizeSheet();
+      return;
     }
   });
 

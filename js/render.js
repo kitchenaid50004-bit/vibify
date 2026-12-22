@@ -156,6 +156,7 @@ export const CANVASES = [
   { id: 'plum', name: 'Plum', note: 'Violet night', swatch: 'linear-gradient(135deg,#c06bff,#140a20)' },
   { id: 'forest', name: 'Forest', note: 'Dark green', swatch: 'linear-gradient(135deg,#4fe0a0,#08160f)' },
   { id: 'oled', name: 'OLED', note: 'True black', swatch: 'linear-gradient(135deg,#555,#000)' },
+  { id: 'rainbow', name: 'Rainbow', note: 'Cycling hues', swatch: 'conic-gradient(from 0deg,#f43f5e,#f59e0b,#84cc16,#06b6d4,#6366f1,#d946ef,#f43f5e)' },
 ];
 export const SHAPES = [['soft', 'Soft'], ['round', 'Round'], ['sharp', 'Sharp']];
 export const DENSITIES = [['cozy', 'Cozy'], ['compact', 'Compact']];
@@ -559,8 +560,10 @@ export function renderCustomize({ s }) {
   const tabOrder = normalizeOrder(s.tabOrder, TAB_IDS);
   const tabHidden = Array.isArray(s.tabHidden) ? s.tabHidden : [];
   const startTab = TAB_IDS.includes(s.startTab) ? s.startTab : 'home';
-  const presets = ACCENTS.map(c => `<button class="dot${accent === c.toLowerCase() ? ' on' : ''}" style="background:${c}" data-action="set-accent" data-color="${c}" aria-label="Accent ${c}"></button>`).join('');
-  const customOn = !ACCENTS.some(c => c.toLowerCase() === accent);
+  const rainbowSpeed = s.rainbowSpeed || 4;
+  const presets = ACCENTS.map(c => `<button class="dot${accent === c.toLowerCase() ? ' on' : ''}" style="background:${c}" data-action="set-accent" data-color="${c}" aria-label="Accent ${c}"></button>`).join('')
+    + `<button class="dot${accent === 'rainbow' ? ' on' : ''}" style="background:conic-gradient(from 0deg,#f43f5e,#f59e0b,#84cc16,#06b6d4,#6366f1,#d946ef,#f43f5e)" data-action="set-accent" data-color="rainbow" aria-label="Accent rainbow"></button>`;
+  const customOn = accent !== 'rainbow' && !ACCENTS.some(c => c.toLowerCase() === accent);
 
   const themes = CANVASES.map(c => `<button class="cz-theme${canvas === c.id ? ' on' : ''}" data-action="cust-canvas" data-id="${c.id}" title="${esc(c.note)}">
       <i style="background:${c.swatch}"></i><b>${esc(c.name)}</b>
@@ -605,6 +608,7 @@ export function renderCustomize({ s }) {
     <div class="cz-sec">
       <div class="cz-head"><b>Canvas</b><span>Background mood</span></div>
       <div class="cz-themes">${themes}</div>
+      ${canvas === 'rainbow' || accent === 'rainbow' ? `<div class="cz-row"><div class="cz-lbl"><b>Rainbow speed</b><span>${rainbowSpeed}×</span></div><input type="range" min="1" max="20" step="1" value="${rainbowSpeed}" data-set="rainbowSpeed" style="--p:${((rainbowSpeed - 1) / 19) * 100}%"></div>` : ''}
     </div>
 
     <div class="cz-sec">
