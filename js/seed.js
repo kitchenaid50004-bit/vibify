@@ -7,7 +7,7 @@
 export const SEED_PLAYLISTS = [
   {
     id: 'coffeflavored',
-    name: 'coffeflavored',
+    name: 'coffeeflavored (placeholderList)',
     entries: [
       { title: 'FREAK IN YOU (Sped Up)', artist: 'PARTYNEXTDOOR', explicit: true },
       { title: 'Hotel Lobby', artist: 'PARTYNEXTDOOR' },

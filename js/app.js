@@ -256,6 +256,13 @@ async function reconcilePending(list) {
 
 async function ensureSeedPlaylists() {
   for (const seed of SEED_PLAYLISTS || []) {
+    // rename existing seeded playlists when the seed display name changes (targeted to the old default so user renames are kept)
+    const existing = S.playlists.find(p => p.seedId === seed.id || p.id === 'pl_' + seed.id);
+    if (existing && existing.name !== seed.name && seed.id === 'coffeflavored' && existing.name === 'coffeflavored') {
+      existing.name = seed.name;
+      existing.updatedAt = Date.now();
+      await DB.putPlaylist(existing);
+    }
     if (await DB.metaGet('seed_' + seed.id + '_gone', 0)) continue;
     if (S.playlists.some(p => p.seedId === seed.id || p.name.toLowerCase() === seed.name.toLowerCase())) continue;
     const pending = {}, trackIds = [], used = new Set();

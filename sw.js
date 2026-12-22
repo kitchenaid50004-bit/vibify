@@ -1,5 +1,5 @@
 /* sw.js — offline-first cache for the Vibify shell */
-const VERSION = 'vibify-v9';
+const VERSION = 'vibify-v10';
 const ASSETS = [
   './',
   'index.html',
