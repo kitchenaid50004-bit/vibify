@@ -265,6 +265,19 @@ export function renderHome({ tracks, playlists, recent, stats, byId, mixes = [],
 }
 
 /* ---------- SEARCH ---------- */
+/* Cache each track's lowercased search blob so repeated searches (typing) don't
+   rebuild it every keystroke. Non-enumerable => never written back to IndexedDB.
+   Search fields are immutable after import, so this stays valid. */
+export function searchBlob(t) {
+  let b = t._sb;
+  if (b === undefined) {
+    b = (t.title + ' ' + (t.artist || '') + ' ' + (t.album || '') + ' ' + (t.genre || '')).toLowerCase();
+    try { Object.defineProperty(t, '_sb', { value: b, enumerable: false, writable: true, configurable: true }); }
+    catch { t._sb = b; }
+  }
+  return b;
+}
+
 export function renderSearch({ q, tracks, albums, artists, playlists = [], byId, genres, playingId }) {
   if (!q) {
     if (!genres.length) return `<div class="empty">${IC.search}<b>Search your library</b>Songs, artists, albums, playlists — all offline.</div>`;
@@ -273,7 +286,7 @@ export function renderSearch({ q, tracks, albums, artists, playlists = [], byId,
       <p class="search-hint">Search matches song titles, artists, albums, genres and playlists — right on this device.</p></div>`;
   }
   const ql = q.toLowerCase();
-  const tHits = tracks.filter(t => (t.title + ' ' + t.artist + ' ' + t.album + ' ' + (t.genre || '')).toLowerCase().includes(ql));
+  const tHits = tracks.filter(t => searchBlob(t).includes(ql));
   const aHits = albums.filter(a => (a.name + ' ' + a.artist).toLowerCase().includes(ql));
   const arHits = artists.filter(a => a.name.toLowerCase().includes(ql));
   const pHits = playlists.filter(pl => pl.name.toLowerCase().includes(ql));

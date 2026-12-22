@@ -43,9 +43,16 @@ const engine = new Engine();
 engine.volume = 1;
 
 /* ============================================================
-   DERIVED COLLECTIONS
+   DERIVED COLLECTIONS  (memoised via bumpLib() — recomputed only when the
+   library changes, not on every render / search keystroke)
    ============================================================ */
+let libV = 0;
+function bumpLib() { libV++; }
+const cAlbums = { v: -1, val: null }, cArtists = { v: -1, val: null }, cGenres = { v: -1, val: null };
+const cMixes = { v: -1, val: null }, cRecent = { v: -1, val: null };
+
 function getAlbums() {
+  if (cAlbums.v === libV) return cAlbums.val;
   const m = new Map();
   for (const t of S.tracks) {
     const key = t.album + '\u241f' + (t.albumArtist || t.artist);
@@ -55,10 +62,13 @@ function getAlbums() {
     if (t.year && !a.year) a.year = t.year;
   }
   for (const a of m.values()) a.tracks.sort((x, y) => ((x.discNo || 0) - (y.discNo || 0)) || ((x.trackNo || 0) - (y.trackNo || 0)) || x.title.localeCompare(y.title));
-  return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
+  cAlbums.val = [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
+  cAlbums.v = libV;
+  return cAlbums.val;
 }
 
 function getArtists() {
+  if (cArtists.v === libV) return cArtists.val;
   const m = new Map();
   for (const t of S.tracks) {
     const name = t.artist || 'Unknown artist';
@@ -66,21 +76,30 @@ function getArtists() {
     if (!a) { a = { name, tracks: [] }; m.set(name, a); }
     a.tracks.push(t);
   }
-  return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
+  cArtists.val = [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
+  cArtists.v = libV;
+  return cArtists.val;
 }
 
 function getGenres() {
+  if (cGenres.v === libV) return cGenres.val;
   const set = new Map();
   for (const t of S.tracks) {
     if (!t.genre) continue;
     const g = t.genre.split(/[;,/]/)[0].trim();
     if (g) set.set(g, (set.get(g) || 0) + 1);
   }
-  return [...set.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0]).slice(0, 12);
+  cGenres.val = [...set.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0]).slice(0, 12);
+  cGenres.v = libV;
+  return cGenres.val;
 }
 
 function recentTracks(limit = 50) {
-  return [...S.tracks].filter(t => t.lastPlayed).sort((a, b) => b.lastPlayed - a.lastPlayed).slice(0, limit);
+  if (cRecent.v !== libV) {
+    cRecent.val = [...S.tracks].filter(t => t.lastPlayed).sort((a, b) => b.lastPlayed - a.lastPlayed);
+    cRecent.v = libV;
+  }
+  return limit >= cRecent.val.length ? cRecent.val : cRecent.val.slice(0, limit);
 }
 
 function getStats() {
@@ -112,8 +131,9 @@ setCoverLoader(coverUrl);
    SMART MIXES (auto-curated from the local library)
    ============================================================ */
 function getMixes() {
+  if (cMixes.v === libV) return cMixes.val;
   const tracks = S.tracks;
-  if (!tracks.length) return [];
+  if (!tracks.length) { cMixes.val = []; cMixes.v = libV; return cMixes.val; }
   const out = [];
   const byPlays = [...tracks].sort((a, b) => (b.playCount || 0) - (a.playCount || 0) || (b.lastPlayed || 0) - (a.lastPlayed || 0) || a.title.localeCompare(b.title));
   out.push({ key: 'onrepeat', name: 'On Repeat', desc: 'Your most played', tracks: byPlays.slice(0, 30), cover: byPlays[0].id });
@@ -135,6 +155,8 @@ function getMixes() {
     const sorted = [...arr].sort((a, b) => (b.playCount || 0) - (a.playCount || 0) || a.title.localeCompare(b.title));
     out.push({ key: 'genre:' + g, name: g + ' Mix', desc: `${arr.length} songs · same vibe`, tracks: sorted, cover: sorted[0].id });
   });
+  cMixes.val = out;
+  cMixes.v = libV;
   return out;
 }
 function getMixByKey(key) { return getMixes().find(m => m.key === key) || null; }
@@ -604,6 +626,7 @@ async function loadAndPlay(id, { autoplay = true } = {}) {
   t.lastPlayed = Date.now();
   DB.putTrack(t);
   DB.logPlay(id);
+  bumpLib();
   savePlayerState();
   if (!t.analyzed) {
     analyzeTrack(t).then(() => { if (S.player.currentId === t.id) applyNorm(t); }).catch(() => {});
@@ -615,6 +638,7 @@ function afterTrackStart(t, id) {
   t.lastPlayed = Date.now();
   DB.putTrack(t);
   DB.logPlay(id);
+  bumpLib();
   updateNowUI();
   setMediaSession(t);
   if (S.ui.lyrics) loadLyricsFor(t);
@@ -727,6 +751,7 @@ function addToQueue(id) {
    PROGRESS / TICK
    ============================================================ */
 let lastSlow = 0;
+let lastViz = 0;
 function loop(ts) {
   requestAnimationFrame(loop);
   if (!S.player.playing) return;
@@ -737,20 +762,27 @@ function loop(ts) {
     updateLyricsTick(a.currentTime);
     updatePosState(a);
   }
-  drawViz();
+  // visualizer at ~30fps is indistinguishable from 60 but halves the canvas work
+  if (ts - lastViz > 33) { lastViz = ts; drawViz(); }
 }
 
+/* Hot playback elements are stable (never recreated), so cache the refs and skip
+   redundant textContent writes — this runs on every animation frame. */
+const _hot = {};
+const hot = id => _hot[id] || (_hot[id] = document.getElementById(id));
 function updateProgressUI(a) {
   if (S.ui.dragging) return;
   const dur = isFinite(a.duration) ? a.duration : 0;
   const cur = a.currentTime || 0;
   const ratio = dur ? clamp(cur / dur, 0, 1) : 0;
-  const seek = $('#seek');
+  const seek = hot('seek');
   seek.value = Math.round(ratio * 1000);
   seek.style.setProperty('--p', (ratio * 100) + '%');
-  $('#t-cur').textContent = fmt(cur);
-  $('#t-dur').textContent = fmt(dur);
-  $('#mini-progress-fill').style.width = (ratio * 100) + '%';
+  const curStr = fmt(cur);
+  const tc = hot('t-cur'); if (tc.textContent !== curStr) tc.textContent = curStr;
+  const durStr = fmt(dur);
+  const td = hot('t-dur'); if (td.textContent !== durStr) td.textContent = durStr;
+  hot('mini-progress-fill').style.width = (ratio * 100) + '%';
   updateLyricsTick(cur);
 }
 
@@ -923,7 +955,9 @@ function drawViz() {
   const W = canvas.width, H = canvas.height;
   vizCtx.clearRect(0, 0, W, H);
   if (!engine.getSpectrum(vizBuf)) return;
-  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#1ed760';
+  // inline-style read: the accent is always set inline by applyAccent()/rainbowTick(),
+  // so this avoids a getComputedStyle() style recalc on every animation frame.
+  const accent = document.documentElement.style.getPropertyValue('--accent').trim() || '#f7941d';
   const bars = 40, gap = 6, bw = (W - gap * (bars - 1)) / bars;
   const grad = vizCtx.createLinearGradient(0, H, 0, H * 0.45);
   grad.addColorStop(0, accent); grad.addColorStop(1, 'rgba(255,255,255,0)');
@@ -946,6 +980,7 @@ async function toggleFav(id) {
   if (!t) return;
   t.favorite = !t.favorite;
   await DB.putTrack(t);
+  bumpLib();
   // instant heart feedback on every visible row
   $$('.rowfav').forEach(b => {
     if (b.dataset.id !== t.id) return;
@@ -1058,6 +1093,7 @@ async function importFiles(fileList) {
     placed += await reconcilePending(imported);
   } catch (e) { console.warn('pending reconcile failed', e); }
   toast(`Imported ${ok} song${ok === 1 ? '' : 's'}${skipped ? ` · ${skipped} already there` : ''}${failed ? ` · ${failed} failed` : ''}${placed ? ` · ${placed} placed in playlist${placed === 1 ? '' : 's'}` : ''}`);
+  bumpLib();
   rerenderActive();
   if (S.ui.addPl) openAddSongs(S.ui.addPl);
   setTimeout(() => analyzePending(), 400);
@@ -2348,6 +2384,7 @@ async function deleteTrack(id) {
   S.tracks = S.tracks.filter(t => t.id !== id);
   S.byId.delete(id);
   coverCache.delete(id);
+  bumpLib();
   for (const pl of S.playlists) {
     if (pl.trackIds.includes(id)) { pl.trackIds = pl.trackIds.filter(x => x !== id); DB.putPlaylist(pl); }
   }
