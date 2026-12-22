@@ -379,6 +379,23 @@ function rerenderActive() {
    ============================================================ */
 let artToken = 0;
 
+/* Reflect the LIVE engine mod (not just the saved preference) so a one-off mod
+   that has been superseded by a new track doesn't leave a stale badge. */
+function updateModBadge() {
+  const npMod = $('#np-mod') || (() => {
+    const d = document.createElement('div'); d.id = 'np-mod'; d.className = 'np-mod';
+    const nt = $('#np-text'); if (nt) nt.appendChild(d); return d;
+  })();
+  const m = engine.mod;
+  const on = !!(m && m.key && m.key !== 'flat' && m.name);
+  if (on) {
+    npMod.textContent = `Mod: ${m.name}${S.settings.mods.alwaysOn ? ' · always on' : ''}`;
+    npMod.hidden = false;
+  } else { npMod.hidden = true; }
+  const modsBtn = document.querySelector('.np-tools [data-action="open-mods"]');
+  if (modsBtn) modsBtn.classList.toggle('on', on);
+}
+
 async function updateNowUI() {
   const p = S.player;
   const t = p.currentId ? S.byId.get(p.currentId) : null;
@@ -409,13 +426,7 @@ async function updateNowUI() {
   $('#np-title').textContent = t.title;
   $('#np-artist').textContent = t.artist + (t.album && t.album !== 'Unknown album' ? ' · ' + t.album : '');
 
-  const npMod = $('#np-mod') || (() => { const d = document.createElement('div'); d.id = 'np-mod'; d.className = 'np-mod'; const nt = $('#np-text'); if (nt) nt.appendChild(d); return d; })();
-  const mod = S.settings.mods;
-  if (mod.active && mod.active !== 'flat') {
-    const m = typeof mod.active === 'string' ? (MOD_PRESETS[mod.active] || { name: mod.active }) : (mod.active || { name: 'Custom' });
-    npMod.textContent = `Mod: ${esc(m.name)}${mod.alwaysOn ? ' · always on' : ''}`;
-    npMod.hidden = false;
-  } else { npMod.hidden = true; }
+  updateModBadge();
 
   const token = ++artToken;
   const url = await coverUrl(t.id);
@@ -608,6 +619,9 @@ function afterTrackStart(t, id) {
   setMediaSession(t);
   if (S.ui.lyrics) loadLyricsFor(t);
   savePlayerState();
+  if (!t.analyzed) {
+    analyzeTrack(t).then(() => { if (S.player.currentId === t.id) applyNorm(t); }).catch(() => {});
+  }
 }
 
 async function startCrossfade() {
@@ -618,6 +632,7 @@ async function startCrossfade() {
   const cf = S.settings.crossfade;
   const t = S.byId.get(nextId);
   if (!t) return;
+  const token = loadToken; // if a manual skip loads a new track mid-fade, abandon the flip
   p.xfading = true;
   const cur = engine.active, other = 1 - cur;
   try {
@@ -629,6 +644,14 @@ async function startCrossfade() {
     engine.setMod(S.settings.mods.alwaysOn ? S.settings.mods.active : 'flat');
     await engine.play(other);
     await engine.fade(cur, 0, other, 1, Math.max(200, cf * 1000));
+    if (token !== loadToken) {
+      // a new track was loaded during the fade — don't hijack it
+      engine.pause(other);
+      engine.seek(0, other);
+      engine.setDeckFade(other, 0);
+      p.xfading = false;
+      return;
+    }
     engine.pause(cur);
     engine.seek(0, cur);
     engine.setDeckFade(cur, 1);
@@ -1495,10 +1518,17 @@ function normalizeCustomSettings() {
 let rbRAF = null, rbHue = 0;
 function rainbowTick() {
   const s = S.settings;
-  const want = s.canvas === 'rainbow' || s.accent === 'rainbow';
-  if (!want) { if (rbRAF) { cancelAnimationFrame(rbRAF); rbRAF = null; } return; }
-  rbHue = (rbHue + (s.rainbowSpeed || 4)) % 360;
   const root = document.documentElement;
+  const want = s.canvas === 'rainbow' || s.accent === 'rainbow';
+  if (!want) {
+    if (rbRAF) { cancelAnimationFrame(rbRAF); rbRAF = null; }
+    // hand the inline overrides back to the canvas CSS
+    root.style.removeProperty('--canvas-1');
+    root.style.removeProperty('--canvas-2');
+    root.style.removeProperty('--bg-1');
+    return;
+  }
+  rbHue = (rbHue + (s.rainbowSpeed || 4)) % 360;
   if (s.accent === 'rainbow') {
     const h = rbHue;
     root.style.setProperty('--accent', `hsl(${h}, 90%, 56%)`);
@@ -1512,11 +1542,15 @@ function rainbowTick() {
   }
   rbRAF = requestAnimationFrame(rainbowTick);
 }
-function startRainbow() { rainbowTick(); }
+function startRainbow() {
+  // guard: only one loop may run; applyCustomization calls this on every change
+  if (rbRAF) return;
+  rbRAF = requestAnimationFrame(rainbowTick);
+}
 
 function applyAccent() {
   const root = document.documentElement;
-  const accent = String(S.settings.accent || '');
+  let accent = String(S.settings.accent || '');
   if (accent === 'rainbow') {
     root.style.setProperty('--accent-ink', '#ffffff');
     startRainbow();
@@ -1845,9 +1879,11 @@ const actions = {
   'sleep-off': () => { setSleep(0); sleep.endOfTrack = false; closeSheet(); },
   'mod-preset': el => {
     const k = el.dataset.key;
+    if (!MOD_PRESETS[k]) return;
     S.settings.mods.active = k;
     saveSettings();
     engine.setMod(k);
+    updateModBadge();
     closeSheet();
     toast(`Mod: ${MOD_PRESETS[k].name}`);
   },
@@ -1857,8 +1893,9 @@ const actions = {
     S.settings.mods.active = c;
     saveSettings();
     engine.setMod(c);
+    updateModBadge();
     closeSheet();
-    toast(`Mod: ${esc(c.name)}`);
+    toast(`Mod: ${c.name}`);
   },
   'mod-delete-custom': el => {
     S.settings.mods.custom = (S.settings.mods.custom || []).filter(x => x.id !== el.dataset.id);
@@ -1867,6 +1904,7 @@ const actions = {
       engine.setMod('flat');
     }
     saveSettings();
+    updateModBadge();
     openMods();
     toast('Mod deleted');
   },
@@ -1887,8 +1925,9 @@ const actions = {
     S.ui.modDraft = null;
     saveSettings();
     engine.setMod(c);
+    updateModBadge();
     closeSheet();
-    toast(`Saved mod “${esc(name)}”`);
+    toast(`Saved mod “${name}”`);
   },
   'open-settings': () => { if (openSheets.length) history.back(); later(() => showView('settings'), 120); },
   'back': () => history.back(),
@@ -2065,11 +2104,15 @@ function bindEvents() {
     if (t.dataset.modField != null) {
       S.ui.modDraft = S.ui.modDraft || {};
       const k = t.dataset.modField;
-      S.ui.modDraft[k] = k === 'pitchFollow' ? t.checked : t.value;
+      const v = +t.value;
+      // store in the mod's own units: speed/drive/crackle are 0..n multipliers, lowpass is Hz
+      if (k === 'pitchFollow') S.ui.modDraft[k] = t.checked;
+      else if (k === 'speed' || k === 'drive' || k === 'crackle') S.ui.modDraft[k] = v / 100;
+      else S.ui.modDraft[k] = v;
       const labId = { speed: 'mod-speed-val', lowpass: 'mod-lp-val', drive: 'mod-drive-val', crackle: 'mod-crackle-val' }[k];
       if (labId) {
         const l = $('#' + labId);
-        if (l) l.textContent = k === 'speed' ? t.value + '×' : k === 'lowpass' ? t.value + ' Hz' : Math.round(t.value);
+        if (l) l.textContent = k === 'speed' ? (v / 100) + '×' : k === 'lowpass' ? v + ' Hz' : String(Math.round(v));
       }
       return;
     }

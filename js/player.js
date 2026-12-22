@@ -32,7 +32,6 @@ function identityCurve() { const c = new Float32Array(2); c[0] = -1; c[1] = 1; r
 /* Soft-clip waveshaper curve for lo-fi drive (amount 0..1). */
 function driveCurve(amount) {
   const n = 257; const curve = new Float32Array(n); const k = Math.max(0, amount) * 12;
-  const deg = Math.PI / 180;
   for (let i = 0; i < n; i++) {
     const x = (i / (n - 1)) * 2 - 1;
     curve[i] = k ? ((3 + k) * x * 0.5) / (1 + k * Math.abs(x)) : x;
@@ -110,7 +109,7 @@ export class Engine {
       this.modFilter = ctx.createBiquadFilter();
       this.modFilter.type = 'lowpass';
       this.modFilter.frequency.value = 22000;
-      this.modFilter.Q = 1;
+      this.modFilter.Q.value = 1;
       this.modShaper = ctx.createWaveShaper();
       this.modShaper.curve = identityCurve();
       this.crackleGain = ctx.createGain();
@@ -122,7 +121,10 @@ export class Engine {
       const noise = ctx.createBuffer(2, sr * 2, sr);
       for (let ch = 0; ch < 2; ch++) {
         const d = noise.getChannelData(ch);
-        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        for (let i = 0; i < d.length; i++) {
+          const r = Math.random();
+          d[i] = r > 0.9985 ? (Math.random() * 2 - 1) * 0.9 : (Math.random() * 2 - 1) * 0.06;
+        }
       }
       this.crackleBuf = noise;
       const comp = ctx.createDynamicsCompressor();

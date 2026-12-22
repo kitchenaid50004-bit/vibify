@@ -470,7 +470,7 @@ export function renderDetail({ kind, data, playingId }) {
 /* ---------- SETTINGS ---------- */
 const ACCENTS = ['#f7941d', '#1ed760', '#38bdf8', '#a78bfa', '#fb7185', '#fbbf24', '#f97316', '#2dd4bf'];
 
-export function renderSettings({ s, stats }) {
+export function renderSettings({ s, stats, vol }) {
   const accents = ACCENTS.map(c => `<button class="dot${s.accent === c ? ' on' : ''}" style="background:${c}" data-action="set-accent" data-color="${c}" aria-label="Accent ${c}"></button>`).join('');
   return `
   <div class="set-group" style="margin-top:4px">
@@ -500,7 +500,7 @@ export function renderSettings({ s, stats }) {
       <div class="setting"><div class="lbl"><b>Volume leveling</b><span>Evens out loud and quiet tracks like ReplayGain.</span></div>
         <label class="switch"><input type="checkbox" data-set="normalize" ${s.normalize ? 'checked' : ''}><i></i></label></div>
       <div class="setting"><div class="lbl"><b>App volume</b><span>Phone volume still works on top of this.</span></div>
-        <input type="range" min="0" max="100" step="1" value="${Math.round((s.vol ?? 1) * 100)}" data-vol style="width:120px;--p:${Math.round((s.vol ?? 1) * 100)}%"></div>
+        <input type="range" min="0" max="100" step="1" value="${Math.round((vol ?? s.vol ?? 1) * 100)}" data-vol style="width:120px;--p:${Math.round((vol ?? s.vol ?? 1) * 100)}%"></div>
       <div class="setting"><div class="lbl"><b>Playback speed</b><span>Pitch is preserved.</span></div>
         <select data-set="speed">${[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(v => `<option value="${v}" ${s.speed === v ? 'selected' : ''}>${v}×</option>`).join('')}</select></div>
       <div class="setting"><div class="lbl"><b>Equalizer</b><span>${s.eqOn ? 'On · ' + esc(s.eqName || 'Custom') : 'Off'}</span></div>
